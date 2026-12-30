@@ -21,6 +21,31 @@ describe("kea ingest", () => {
 		expect(ingest.schema.find((s) => s.name === "quantity")?.dtype).toMatch(/Int/);
 		expect(ingest.schema.find((s) => s.name === "revenue")?.dtype).toBe("Float64");
 	});
+
+	test("parses fully-quoted CSVs (RFC 4180): embedded commas, escaped quotes, CRLF, BOM", () => {
+		const quotedCsv = join(workDir, "quoted.csv");
+		const bom = "\ufeff";
+		const content =
+			bom +
+			'"order_id","country","product"\r\n' +
+			'"SO-1","New Zealand","Pressure Node"\r\n' +
+			'"SO-2","Germany, Central","Widget ""Pro"" Edition"\r\n' +
+			'"SO-3","Japan","Support, Tier 1"\r\n';
+		Bun.write(quotedCsv, content);
+		const out = join(workDir, "quoted.parquet");
+		const result = csvToParquet(quotedCsv, out);
+
+		expect(result.rowCount).toBe(3);
+		// BOM must not leak into the first header name; quotes must be stripped.
+		expect(result.schema.map((s) => s.name)).toEqual(["order_id", "country", "product"]);
+
+		const page = queryRows(out, { limit: 10 });
+		const countries = page.rows.map((r) => r.country);
+		expect(countries).toEqual(["New Zealand", "Germany, Central", "Japan"]);
+		const products = page.rows.map((r) => r.product);
+		expect(products).toContain('Widget "Pro" Edition');
+		expect(products).toContain("Support, Tier 1");
+	});
 });
 
 describe("kea lake queries", () => {
