@@ -1,0 +1,85 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SaggCube } from "@kea-bi/sagg";
+import { buildCube, csvToParquet, distinctValues, queryRows } from "../src/index";
+
+const SAMPLE_CSV = join(import.meta.dir, "../../../samples/sales.csv");
+const workDir = mkdtempSync(join(tmpdir(), "kea-bi-test-"));
+const parquetPath = join(workDir, "sales.parquet");
+
+const ingest = csvToParquet(SAMPLE_CSV, parquetPath);
+
+describe("kea ingest", () => {
+	test("infers schema, counts rows and writes parquet", () => {
+		expect(ingest.rowCount).toBe(2500);
+		expect(ingest.bytes).toBeGreaterThan(0);
+		const names = ingest.schema.map((s) => s.name);
+		expect(names).toContain("order_id");
+		expect(names).toContain("revenue");
+		expect(ingest.schema.find((s) => s.name === "quantity")?.dtype).toMatch(/Int/);
+		expect(ingest.schema.find((s) => s.name === "revenue")?.dtype).toBe("Float64");
+	});
+});
+
+describe("kea lake queries", () => {
+	test("paginates rows", () => {
+		const page = queryRows(parquetPath, { limit: 10, offset: 20, sortBy: "order_id", sortDir: "asc" });
+		expect(page.rows.length).toBe(10);
+		expect(page.rowCount).toBe(2500);
+		expect(page.rows[0].order_id).toBe("SO-000021");
+	});
+
+	test("search filters across columns", () => {
+		const page = queryRows(parquetPath, { limit: 100, search: "New Zealand" });
+		expect(page.rows.length).toBeGreaterThan(0);
+		for (const row of page.rows) {
+			expect(String(row.country)).toBe("New Zealand");
+		}
+	});
+
+	test("distinct values for a dimension", () => {
+		const values = distinctValues(parquetPath, "region");
+		expect(values.map((v) => v.value).sort()).toEqual(["AMER", "ANZ", "APAC", "EMEA"]);
+		const total = values.reduce((acc, v) => acc + v.count, 0);
+		expect(total).toBe(2500);
+	});
+});
+
+describe("kea cube builder", () => {
+	const built = buildCube(parquetPath, {
+		name: "sales_by_region_channel",
+		dimensions: ["region", "channel"],
+		measures: [
+			{ column: "revenue", agg: "sum", as: "revenue" },
+			{ column: "quantity", agg: "sum", as: "units" },
+			{ agg: "count", as: "orders" },
+		],
+	});
+
+	test("packs a .sagg cube that reads back correctly", () => {
+		const cube = SaggCube.fromBytes(built.bytes, built.meta);
+		const totals = cube.totals();
+		expect(totals.rowCount).toBe(built.groups);
+		expect(totals.values.orders).toBe(2500);
+
+		// Cross-check revenue against a naive pass over the CSV.
+		const text = readFileSync(SAMPLE_CSV, "utf8");
+		const lines = text.trim().split(/\r?\n/).slice(1);
+		let expected = 0;
+		for (const line of lines) expected += Number(line.split(",")[10]);
+		expect(totals.values.revenue).toBeCloseTo(expected, 1);
+	});
+
+	test("group rows carry labels and shares", () => {
+		const cube = SaggCube.fromBytes(built.bytes, built.meta);
+		const rows = cube.groupBy("region", { orderBy: "revenue" });
+		expect(rows.length).toBe(4);
+		const sumShare = rows.reduce((acc, r) => acc + (r.sharePct ?? 0), 0);
+		expect(sumShare).toBeCloseTo(100, 0);
+	});
+});
+
+// cleanup after all tests in this file
+afterAll(() => rmSync(workDir, { recursive: true, force: true }));
