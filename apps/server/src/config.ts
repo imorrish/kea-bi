@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 /** Root of all runtime artifacts (gitignored). Override with KEA_DATA_DIR. */
@@ -19,3 +19,12 @@ export function ensureDataDirs(): void {
 export const lakePath = (id: string) => join(LAKE_DIR, `${id}.parquet`);
 export const cubePath = (id: string) => join(CUBES_DIR, `${id}.sagg`);
 export const cubeMetaPath = (id: string) => join(CUBES_DIR, `${id}.sagg.json`);
+
+/** Best-effort file removal — never throws (missing file is fine). */
+export function removeFile(path: string): void {
+	try {
+		unlinkSync(path);
+	} catch {
+		/* ENOENT or similar — nothing to clean */
+	}
+}

@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, unlink } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { csvToParquet, distinctValues, queryRows } from "@kea-bi/kea";
-import { CATALOG_PATH, DATA_DIR, TMP_DIR, cubePath, cubeMetaPath, lakePath } from "../config";
+import { CATALOG_PATH, DATA_DIR, TMP_DIR, cubePath, cubeMetaPath, lakePath, removeFile } from "../config";
 import { getDataset, listDatasets, removeDataset, upsertDataset, type DatasetRecord } from "../catalog";
 import { dropArtifacts, recordArtifact } from "../manifest";
 
@@ -43,7 +42,7 @@ app.post("/", async (c) => {
 		const parquet = lakePath(id);
 		const { schema, rowCount, bytes } = csvToParquet(csvPath, parquet);
 		if (schema.length === 0 || rowCount === 0) {
-			unlink(parquet, () => {});
+			removeFile(parquet);
 			return c.json(
 				{ error: "The CSV contained no readable rows or columns — check that it is a valid CSV export" },
 				400,
@@ -63,8 +62,13 @@ app.post("/", async (c) => {
 		upsertDataset(record);
 		recordArtifact(`lake/${id}.parquet`, parquet);
 		return c.json(record, 201);
+	} catch (err) {
+		// Parse/ingest failures (bad rows, type mismatches, …) are the client's
+		// file's fault — surface the real message instead of a bare 500.
+		removeFile(lakePath(id));
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
 	} finally {
-		unlink(csvPath, () => {});
+		removeFile(csvPath);
 	}
 });
 
@@ -83,10 +87,10 @@ app.delete("/:id", (c) => {
 	for (const cube of dataset.cubes) {
 		removed.push(cube.sagg, cube.meta);
 		for (const p of [cubePath(cube.id), cubeMetaPath(cube.id)]) {
-			if (existsSync(p)) unlink(p, () => {});
+			removeFile(p);
 		}
 	}
-	if (existsSync(lakePath(id))) unlink(lakePath(id), () => {});
+	removeFile(lakePath(id));
 	dropArtifacts(removed);
 	removeDataset(id);
 	return c.json({ ok: true });

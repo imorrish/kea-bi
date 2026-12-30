@@ -46,6 +46,27 @@ describe("kea ingest", () => {
 		expect(products).toContain('Widget "Pro" Edition');
 		expect(products).toContain("Support, Tier 1");
 	});
+
+	test("infers types over the whole file, not just the first ~100 rows", () => {
+		// Polars' default CSV schema inference samples only the first ~100 data
+		// rows. A column of integers that switches to floats later (the shape of
+		// most real exports — e.g. zeros until the first fractional value) must
+		// still be inferred as Float64, or the sink dies mid-file.
+		const lines = ['"v","tag"'];
+		for (let i = 0; i < 150; i++) lines.push('"1","a"');
+		lines.push('"1.5","b"');
+		const lateCsv = join(workDir, "late-float.csv");
+		Bun.write(lateCsv, lines.join("\n"));
+		const out = join(workDir, "late-float.parquet");
+		const result = csvToParquet(lateCsv, out);
+
+		expect(result.rowCount).toBe(151);
+		expect(result.schema.find((s) => s.name === "v")?.dtype).toBe("Float64");
+
+		const page = queryRows(out, { limit: 200 });
+		expect(page.rowCount).toBe(151);
+		expect(page.rows[150].v).toBe(1.5);
+	});
 });
 
 describe("kea lake queries", () => {

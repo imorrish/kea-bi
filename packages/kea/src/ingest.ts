@@ -19,20 +19,19 @@ export interface IngestResult {
 
 /**
  * Streams a CSV file into a Parquet file (zstd compression).
- * Three lazy passes over the CSV: header schema, row count, then the sink.
+ *
+ * Pass order matters: we COUNT first, then infer the schema over every row,
+ * then sink with the same window. Polars' default CSV schema inference only
+ * samples the first ~100 data rows — a column of `0`s followed later by
+ * `0.1847` gets inferred as i64 and the sink then dies mid-file. COUNT(*)
+ * never touches column types, so it is always safe to run first.
  */
 export function csvToParquet(csvPath: string, parquetPath: string): IngestResult {
-	// 1. Schema — lazy header inspection, no data rows read.
-	const schema: SchemaFieldInfo[] = [];
-	{
-		using schemaScan = LazyFrame.scanCsv(csvPath);
-		for (const field of schemaScan.schemaFields) {
-			schema.push({ name: field.name, dtype: field.dtype });
-		}
-	}
-	if (schema.length === 0) throw new Error(`CSV has no columns: ${csvPath}`);
+	// Native inference scratch space is ~24 bytes per row of the window, so cap
+	// it to keep memory bounded on huge files (1M rows ≈ 24 MB).
+	const MAX_INFER_ROWS = 1_000_000;
 
-	// 2. Row count.
+	// 1. Row count.
 	let rowCount = 0;
 	{
 		using countScan = LazyFrame.scanCsv(csvPath);
@@ -40,10 +39,22 @@ export function csvToParquet(csvPath: string, parquetPath: string): IngestResult
 		using countDf = countQ.collect({ engine: "in-memory" });
 		rowCount = Number(countDf.row(0).n ?? 0);
 	}
+	const inferSchemaLength = Math.max(1, Math.min(rowCount, MAX_INFER_ROWS));
 
-	// 3. Stream CSV → Parquet.
+	// 2. Schema — inferred over the full file (capped), no partial-sample surprises.
+	const schema: SchemaFieldInfo[] = [];
 	{
-		using csvScan = LazyFrame.scanCsv(csvPath);
+		using schemaScan = LazyFrame.scanCsv(csvPath, { inferSchemaLength });
+		for (const field of schemaScan.schemaFields) {
+			schema.push({ name: field.name, dtype: field.dtype });
+		}
+	}
+	if (schema.length === 0) throw new Error(`CSV has no columns: ${csvPath}`);
+
+	// 3. Stream CSV → Parquet with the identical inference window, so the sink
+	//    can never disagree with the schema we reported.
+	{
+		using csvScan = LazyFrame.scanCsv(csvPath, { inferSchemaLength });
 		csvScan.sinkParquet(parquetPath, { compression: "zstd" });
 	}
 

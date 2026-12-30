@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, unlink, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { buildCube, type CubeSpec } from "@kea-bi/kea";
-import { DATA_DIR, cubeMetaPath, cubePath, lakePath } from "../config";
+import { DATA_DIR, cubeMetaPath, cubePath, lakePath, removeFile } from "../config";
 import { addCube, findCube, getDataset, removeCube, type CubeRecord } from "../catalog";
 import { dropArtifacts, recordArtifact } from "../manifest";
 
@@ -67,7 +67,7 @@ app.post("/datasets/:id/cubes", async (c) => {
 	} catch (err) {
 		// Clean up partial writes on failure.
 		for (const p of [cubePath(id), cubeMetaPath(id)]) {
-			if (existsSync(p)) unlink(p, () => {});
+			removeFile(p);
 		}
 		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
 	}
@@ -112,7 +112,7 @@ app.delete("/cubes/:id", (c) => {
 	if (!removed) return c.json({ error: "Cube not found" }, 404);
 	dropArtifacts([removed.cube.sagg, removed.cube.meta]);
 	for (const p of [cubePath(cubeId), cubeMetaPath(cubeId)]) {
-		if (existsSync(p)) unlink(p, () => {});
+		removeFile(p);
 	}
 	return c.json({ ok: true });
 });
