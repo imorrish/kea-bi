@@ -188,6 +188,13 @@ body {
 	color: var(--text);
 }
 
+.file-drop.dragging {
+	border-color: var(--accent);
+	border-style: solid;
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+	color: var(--text);
+}
+
 .file-drop input {
 	display: none;
 }

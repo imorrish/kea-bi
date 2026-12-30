@@ -42,6 +42,13 @@ app.post("/", async (c) => {
 	try {
 		const parquet = lakePath(id);
 		const { schema, rowCount, bytes } = csvToParquet(csvPath, parquet);
+		if (schema.length === 0 || rowCount === 0) {
+			unlink(parquet, () => {});
+			return c.json(
+				{ error: "The CSV contained no readable rows or columns — check that it is a valid CSV export" },
+				400,
+			);
+		}
 		const record: DatasetRecord = {
 			id,
 			name: String(form.get("name") ?? file.name).replace(/\.csv$/i, ""),
