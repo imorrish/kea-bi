@@ -17,7 +17,7 @@ CSV ──bun-polars──▶ Parquet lake (zstd) ──GROUP BY──▶ .sagg 
 | UI | TanStack Router · Query · Table v9 · Form (Vite + React 19) |
 | Cube format | `.sagg` — generalized sibling of wellies' `SpatialAggregateCube` |
 
-The pipeline follows the architecture of **Kea** (CosmKiwi's spatial ELT and declarative DAG engine): partitioned Parquet lakes feeding binary cubes for fast, dependency-free reporting.
+The pipeline follows the architecture of **Kea** by description only (CosmKiwi's spatial ELT and declarative DAG engine): partitioned Parquet lakes feeding binary cubes for fast, dependency-free reporting.
 
 ## Layout
 
@@ -30,7 +30,7 @@ kea-bi/
 │   ├── sagg/          # .sagg writer + reader (isomorphic, zero dependencies)
 │   └── kea/           # ELT pipeline: csvToParquet, lake queries, cube builder
 ├── samples/
-│   └── sales.csv      # 2 500-row demo dataset (seed 42)
+│   └── sales.csv      # 2,500-row demo dataset (seed 42)
 └── data/              # runtime lake + cubes (gitignored; KEA_DATA_DIR overrides)
 ```
 
@@ -95,3 +95,32 @@ bun test packages/sagg packages/kea
 - **SQL hardening**: identifiers are regex-validated, measure expressions are restricted to arithmetic over known columns, and user values go through bind parameters.
 - **Artifacts** are sha256-hashed in `data/manifest.json` (wellies' manifest pattern), so rebuilds are traceable and orphans detectable.
 - Server env: `KEA_DATA_DIR` overrides the data root, `PORT` (default `3001`) sets the API port.
+
+## Tips
+
+Ask your ai to suggest the dimensions that would be useful for a csv.
+Hermes: The user is asking for suggestions on useful dimensions for the AIUsageReport CSV
+. Let me look at the actual columns and data and make concrete, data-driven suggestions
+ . The schema is as follows:...
+
+ This is an AI usage/cost report (Copilot-style: copilot product, ai-credits, models
+  like Claude Haiku 4.5, token counts input/output/cache_read/cache_write).
+
+Worth grouping on:
+ 
+1. model (29 values) — the star dimension. Cube: model → sum net_amount, count rows. Answers "which models are eating the budget"
+    (Claude Haiku/GPT-4o/etc. mix).
+2. username (14 values) — per-person spend. Cube: username → sum net_amount, sum quantity, count. "Who's driving cost."
+3. date (23 days) — trend over the month. Cube: date → sum net_amount (or sum input/output for token trend).
+4. date + model — the combination most likely to matter: daily spend per model, spots when a new model rollout hits.
+
+Prompt: create the suggested groups and cubes
+
+Done — all six cubes built, listed in the UI, and cross-checked against the lake.
+
+  cube                  dims             groups   measures
+  cost_by_model         model            29       sum(net_amount), count
+  cost_by_user          username         14       sum(net_amount), sum(quantity), count
+  daily_spend           date             23       sum(net_amount), sum(input), sum(output)
+  daily_spend_by_model  date × model     191      sum(net_amount)
+  tokens_by_model       model            29       sum(input/output/cache_read/cache_write)
